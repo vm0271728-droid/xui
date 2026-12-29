@@ -1,6 +1,9 @@
 # AetherEngine
 
-Нативная Windows-графическая демонстрация на C++17 и Direct3D 11.
+Нативная Windows-графическая демонстрация на C++17 и Direct3D 11. Сборка
+MinGW включает C++ runtime статически; сторонние DLL рядом с `.exe` не нужны.
+Для графики и компиляции шейдеров требуется Windows 10/11 с системной
+`d3dcompiler_47.dll`.
 
 ## Сборка
 
@@ -10,6 +13,9 @@
 Для ручной сборки с MinGW-w64:
 
 ```bat
-g++.exe -std=c++17 -O2 -mwindows src\main.cpp -o AetherEngine.exe ^
+g++.exe -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -mwindows src\main.cpp -o AetherEngine.exe ^
   -ld3d11 -ldxgi -luser32 -lgdi32
 ```
+
+В Windows 10/11 системные DLL Direct3D, включая `d3dcompiler_47.dll`,
+уже входят в состав ОС; движок использует эту библиотеку для компиляции шейдеров.

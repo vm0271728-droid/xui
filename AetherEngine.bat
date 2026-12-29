@@ -25,7 +25,171 @@ if not exist "%OBJ_DIR%"   mkdir "%OBJ_DIR%"
 :: STEP 1: Lossless extraction of embedded C++17 & HLSL engine source files
 :: ============================================================================
 echo [1/4] Extracting C++17 / Direct3D 11 / HLSL source files...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop';$c=[IO.File]::ReadAllText($env:BAT_SELF,[Text.Encoding]::UTF8);$m='::===PAYLOAD_START===
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop';$c=[IO.File]::ReadAllText($env:BAT_SELF,[Text.Encoding]::UTF8);$m='::===PAYLOAD_START===';$i=$c.LastIndexOf($m);if($i -lt 0){Write-Error 'Payload marker not found';exit 1};$src=$env:SRC_DIR;$raw=$c.Substring($i+$m.Length);$parts=[regex]::Split($raw,'(?m)^// ===FILE:([^\r\n]+)===[\r\n]+');for($k=1;$k -lt $parts.Length;$k+=2){$rel=$parts[$k].Trim();$body=$parts[$k+1];$full=Join-Path $src ($rel -replace '/','\');$dir=Split-Path -Parent $full;New-Item -ItemType Directory -Force -Path $dir | Out-Null;[IO.File]::WriteAllText($full,$body,(New-Object Text.UTF8Encoding $false));Write-Host ('  + src\' + ($rel -replace '/','\'))}"
+if errorlevel 1 (
+    echo [ERROR] Failed to extract source files via PowerShell.
+    pause
+    exit /b 1
+)
+echo.
+
+:: ============================================================================
+:: STEP 2: Auto-detect C++17 compiler (MSVC -> vswhere -> MinGW -> Clang -> Auto-Install)
+:: ============================================================================
+echo [2/4] Detecting native C++17 compiler toolchain...
+set "COMPILER="
+
+:: 2a. Check MSVC cl.exe already in PATH
+where cl.exe >nul 2>&1
+if not errorlevel 1 (
+    set "COMPILER=MSVC"
+    goto :compiler_found
+)
+
+:: 2b. Search Visual Studio via vswhere.exe
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+if exist "%VSWHERE%" (
+    for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do (
+        if exist "%%i\VC\Auxiliary\Build\vcvars64.bat" (
+            echo   Found Visual Studio: %%i
+            call "%%i\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
+            where cl.exe >nul 2>&1
+            if not errorlevel 1 (
+                set "COMPILER=MSVC"
+                goto :compiler_found
+            )
+        )
+    )
+)
+
+:: 2c. Search MinGW-w64 g++.exe in PATH and standard Windows directories
+where g++.exe >nul 2>&1
+if not errorlevel 1 (
+    set "COMPILER=MINGW"
+    goto :compiler_found
+)
+for %%p in (
+    "%TC_DIR%\mingw64\bin"
+    "C:\msys64\mingw64\bin"
+    "C:\msys64\ucrt64\bin"
+    "C:\mingw64\bin"
+    "C:\w64devkit\bin"
+    "C:\TDM-GCC-64\bin"
+    "%LOCALAPPDATA%\Programs\WinLibs\mingw64\bin"
+) do (
+    if exist "%%~p\g++.exe" (
+        set "PATH=%%~p;%PATH%"
+        set "COMPILER=MINGW"
+        goto :compiler_found
+    )
+)
+
+:: 2d. Search LLVM Clang clang++.exe
+where clang++.exe >nul 2>&1
+if not errorlevel 1 (
+    set "COMPILER=CLANG"
+    goto :compiler_found
+)
+if exist "C:\Program Files\LLVM\bin\clang++.exe" (
+    set "PATH=C:\Program Files\LLVM\bin;%PATH%"
+    set "COMPILER=CLANG"
+    goto :compiler_found
+)
+
+:: 2e. Auto-install portable MinGW-w64 GCC if no compiler is present on this PC
+echo   [!] No local C++17 compiler (MSVC / MinGW / Clang) was found.
+echo       AetherEngine can auto-download portable MinGW-w64 GCC into:
+echo       %TC_DIR%
+echo.
+set "DO_INSTALL=Y"
+set /p "DO_INSTALL=  Auto-download portable MinGW-w64 GCC now? [Y/N] (Enter = Yes): "
+if /i not "%DO_INSTALL%"=="Y" (
+    echo   Cancelled by user. Install Visual Studio Build Tools or MinGW-w64 and re-run this .bat.
+    pause
+    exit /b 1
+)
+
+echo   Downloading portable WinLibs MinGW-w64 GCC (POSIX UCRT)...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop';New-Item -ItemType Directory -Force -Path $env:TC_DIR | Out-Null;$rel=Invoke-RestMethod -Uri 'https://api.github.com/repos/brechtsanders/winlibs_mingw/releases/latest' -Headers @{'User-Agent'='AetherEngine'};$asset=$rel.assets | Where-Object { $_.name -match 'x86_64.*posix.*ucrt.*\.zip$' -and $_.name -notmatch 'llvm' } | Select-Object -First 1;if(-not $asset){$asset=$rel.assets | Where-Object { $_.name -match 'x86_64.*\.zip$' } | Select-Object -First 1};if(-not $asset){Write-Error 'No WinLibs ZIP found';exit 1};$zip=Join-Path $env:TC_DIR $asset.name;Write-Host ('  URL: ' + $asset.browser_download_url);Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing;Write-Host '  Extracting toolchain...';Expand-Archive -Path $zip -DestinationPath $env:TC_DIR -Force;Remove-Item $zip -Force"
+if errorlevel 1 (
+    echo   [ERROR] Auto-download failed. Please install MinGW-w64 or VS Build Tools manually.
+    pause
+    exit /b 1
+)
+if exist "%TC_DIR%\mingw64\bin\g++.exe" (
+    set "PATH=%TC_DIR%\mingw64\bin;%PATH%"
+    set "COMPILER=MINGW"
+    goto :compiler_found
+)
+for /d %%d in ("%TC_DIR%\*") do (
+    if exist "%%~d\bin\g++.exe" (
+        set "PATH=%%~d\bin;%PATH%"
+        set "COMPILER=MINGW"
+        goto :compiler_found
+    )
+)
+echo   [ERROR] Extracted toolchain did not contain g++.exe.
+pause
+exit /b 1
+
+:compiler_found
+echo   Selected compiler: %COMPILER%
+echo.
+
+:: ============================================================================
+:: STEP 3: Compile native Windows x64 AetherEngine.exe
+:: ============================================================================
+echo [3/4] Compiling AetherEngine.exe (Release x64 / C++17 / Direct3D 11)...
+if exist "%EXE_OUT%" del /f /q "%EXE_OUT%"
+
+if "%COMPILER%"=="MSVC" (
+    cl.exe /nologo /std:c++17 /O2 /EHsc /MT /utf-8 /W3 /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /Fo"%OBJ_DIR%\main.obj" "%SRC_DIR%\main.cpp" /Fe"%EXE_OUT%" /link /SUBSYSTEM:WINDOWS d3d11.lib dxgi.lib user32.lib gdi32.lib
+) else if "%COMPILER%"=="MINGW" (
+    g++.exe -std=c++17 -O2 -Wall -Wextra -static -static-libgcc -static-libstdc++ -finput-charset=UTF-8 -fexec-charset=UTF-8 -DUNICODE -D_UNICODE -mwindows "%SRC_DIR%\main.cpp" -o "%EXE_OUT%" -ld3d11 -ldxgi -luser32 -lgdi32
+) else if "%COMPILER%"=="CLANG" (
+    clang++.exe -std=c++17 -O2 -Wall -Wextra -static -static-libgcc -static-libstdc++ -finput-charset=UTF-8 -fexec-charset=UTF-8 -DUNICODE -D_UNICODE -mwindows "%SRC_DIR%\main.cpp" -o "%EXE_OUT%" -ld3d11 -ldxgi -luser32 -lgdi32
+)
+
+if errorlevel 1 (
+    echo.
+    echo [ERROR] Build failed! Check compiler messages above.
+    pause
+    exit /b 1
+)
+
+if not exist "%EXE_OUT%" (
+    echo [ERROR] Output executable was not produced: %EXE_OUT%
+    pause
+    exit /b 1
+)
+
+:: Clean intermediate obj folder
+if exist "%OBJ_DIR%" rmdir /s /q "%OBJ_DIR%" >nul 2>&1
+
+for %%F in ("%EXE_OUT%") do set "EXE_SIZE=%%~zF"
+echo.
+echo ============================================================================
+echo   BUILD SUCCESSFUL!
+echo   Executable : %EXE_OUT%
+echo   Size       : %EXE_SIZE% bytes
+echo ============================================================================
+echo.
+
+:: ============================================================================
+:: STEP 4: Open output folder in Explorer & offer immediate launch
+:: ============================================================================
+echo [4/4] Opening build folder in Windows Explorer...
+explorer.exe "%BUILD_DIR%"
+
+set "LAUNCH_NOW=Y"
+set /p "LAUNCH_NOW=Launch AetherEngine.exe now? [Y/N] (Enter = Yes): "
+if /i "%LAUNCH_NOW%"=="Y" (
+    start "" "%EXE_OUT%"
+)
+
+exit /b 0
+
+::===PAYLOAD_START===
 // ===FILE:src/engine.hpp===
 
 #pragma once
